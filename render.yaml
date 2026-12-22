@@ -1,0 +1,30 @@
+# Choose an always-on plan with a persistent disk; costs depend on your provider/account.
+services:
+  - type: web
+    name: krikbuzz-live
+    runtime: python
+    plan: starter
+    buildCommand: pip install -r requirements.txt
+    startCommand: python -m uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1 --proxy-headers
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.16
+      - key: DATABASE_PATH
+        value: /opt/render/project/data/krikbuzz.sqlite3
+      - key: BALL_INTERVAL
+        value: '2.5'
+      - key: ADMIN_EMAIL
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: LLM_BASE_URL
+        sync: false
+      - key: LLM_MODEL
+        sync: false
+      - key: LLM_API_KEY
+        sync: false
+    disk:
+      name: krikbuzz-data
+      mountPath: /opt/render/project/data
+      sizeGB: 5
