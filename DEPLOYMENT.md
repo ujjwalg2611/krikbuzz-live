@@ -48,10 +48,12 @@ Configure public HTTPS with your reverse proxy and a valid certificate. Forward 
 | `ADMIN_EMAIL` | Your private admin account email |
 | `ADMIN_PASSWORD` | Unique password, at least 12 characters; not a placeholder |
 | `LLM_BASE_URL` | Your chosen OpenAI-compatible provider endpoint |
-| `LLM_MODEL` | A valid current chat-completion model available in that account |
+| `LLM_MODEL` | A currently available chat model, e.g. `openai/gpt-oss-20b` on Groq |
 | `LLM_API_KEY` | Set via host secret management, never in Git |
+| `LLM_MAX_REQUESTS_PER_MINUTE` | Default 20; set to an account-appropriate cap |
+| `LLM_MAX_REQUESTS_PER_DAY` | Default 1000 rolling 24h requests per process; not a durable account billing limit |
 
-A genuine LLM provider is necessary for M6 and model moderation. Configure spending/rate limits. Never share the admin password as public demo credentials. Fans can sign up themselves.
+A genuine LLM provider is necessary for M6 and model moderation. Configure provider-side spending and rate limits; the app also uses a bounded exact-input cache and rolling process-local request caps. Confirm quotas for always-on operation. The local caps restart with the server; they do not replace provider account controls. Never share the admin password as public demo credentials. Fans can sign up themselves.
 
 ## 3. Production acceptance checklist
 
@@ -67,4 +69,13 @@ A genuine LLM provider is necessary for M6 and model moderation. Configure spend
 
 ## 4. Submit
 
-The screenshots show conflicting deadlines (26 Dec 11:59 PM in submission instructions and 27 Dec 11:59 PM elsewhere). Use the earlier deadline and verify the official portal. Submit the repository URL, deployed URL, and the three-line description in `SUBMISSION.md`. The mandatory criteria are tested on the live URL, so do not submit before the production checklist passes.
+The submission portal confirms **Sunday 27 December 2026, 11:59 PM IST**. The links lock when submitted; a single correction opportunity is stated only for inaccessible links. Do not rely on that exception.
+
+- Repository must be public, newly created after 21 Dec, 12 AM, and contain actual commits spread across the build period.
+- Verify README.md, .env.example, test login steps, feature status, AI usage log and ARCHITECTURE.md.
+- Do not commit secrets, even temporarily. Verify tracked files and Git history. If a real credential ever enters history, rotate it immediately and clean the history before publishing.
+- Run the public smoke test with the actual deployed HTTPS URL: `python scripts/smoke_test.py --url https://YOUR-LIVE-HOST --require-llm`.
+- Open the GitHub repository and live solution in an incognito browser; verify real provider calls, public accessibility and the 50-client load test. Make genuine commits as you review and improve the project on subsequent days, rather than altering timestamps.
+- Keep the actual deployment up through 31 January 2027.
+
+Submit actual repository URL, actual deployed URL, and the three-line description in SUBMISSION.md (limit 600 characters). Mandatory features score only when they work on the live link. The project and AI walkthrough each contribute 50% of the final score. Confirm the declaration only after your personal review and understanding.

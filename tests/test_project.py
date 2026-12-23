@@ -7,7 +7,7 @@ import httpx
 from unittest.mock import patch
 from fastapi.testclient import TestClient
 from app.engine import initial_state, next_delivery, points, public_state, prediction_target
-from app.main import create_app
+from app.main import create_app, Runtime
 from app.store import Store
 from app.ai import AI
 
@@ -94,6 +94,16 @@ class ContractTests(unittest.TestCase):
         for _ in range(2):self.assertEqual(self.client.post('/api/matches/demo/chat',json={'text':'Go team!'},headers=self.fan).status_code,201)
         self.assertEqual(self.client.post('/api/matches/demo/chat',json={'text':'Again'},headers=self.fan).status_code,429)
         self.assertEqual(len(self.client.get('/api/matches/demo/chat').json()['messages']),3)
+    def test_moderation_unavailable_is_not_abuse_and_does_not_publish(self):
+        with patch.object(self.app.state.rt.ai,'moderate',return_value=None):
+            r=self.client.post('/api/matches/demo/chat',json={'text':'Great shot!'},headers=self.fan)
+            self.assertEqual(r.status_code,503)
+            self.assertIn('temporarily unavailable',r.json()['detail'])
+        with patch.object(self.app.state.rt.ai,'moderate',return_value=False):
+            r=self.client.post('/api/matches/demo/chat',json={'text':'Great shot!'},headers=self.fan)
+            self.assertEqual(r.status_code,422)
+        self.assertEqual(self.client.get('/api/matches/demo/chat').json()['messages'],[])
+
     def test_ask_grounded(self):
         self.simulate('6'); r=self.client.post('/api/matches/demo/ask',json={'question':'Who is the top scorer?'}).json()
         self.assertIn('Rohit Sharma',r['answer']);self.assertIn('6 runs',r['answer']);self.assertEqual(r['asOfSeq'],1)
@@ -105,6 +115,12 @@ class ContractTests(unittest.TestCase):
         try:self.assertEqual(db.get_state()['seq'],1);self.assertEqual(db.replay(0)[0]['outcome'],'4')
         finally:db.conn.close()
 
+def model_response(request, choice, **extra):
+    """Mock the provider's requested output format, not its intelligence."""
+    payload=json.loads(request.content)
+    content=json.dumps({'choice':choice}) if 'response_format' in payload else choice
+    return httpx.Response(200,json={'choices':[{'message':{'content':content},**extra}]})
+
 class AIValidationTests(unittest.IsolatedAsyncioTestCase):
     async def test_mock_provider_selection_and_moderation(self):
         ai=AI(); ai.key='test-only'; responses=iter(['1','top_scorer','BLOCK','ALLOW','999'])
@@ -112,7 +128,7 @@ class AIValidationTests(unittest.IsolatedAsyncioTestCase):
         def handler(request):
             assert request.headers['Authorization']=='Bearer test-only'
             data=json.loads(request.content); assert len(data['messages'])==2
-            return httpx.Response(200,json={'choices':[{'message':{'content':next(responses)}}]})
+            return model_response(request,next(responses))
         ai.client=httpx.AsyncClient(transport=httpx.MockTransport(handler))
         try:
             s,b=next_delivery(initial_state(),'6')
@@ -122,6 +138,193 @@ class AIValidationTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(await ai.moderate('Excellent batting'))
             result=await ai.choose('Choose',{}, {'A':'valid'});self.assertIsNone(result)
         finally:await ai.client.aclose()
+
+    async def test_gpt_oss_payload_and_exact_commentary_cache(self):
+        ai=AI(); ai.key='test-only'; ai.model='openai/gpt-oss-20b'
+        await ai.client.aclose()
+        calls=[]
+        def handler(request):
+            body=json.loads(request.content); calls.append(body)
+            return model_response(request,'1')
+        ai.client=httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        try:
+            state,ball=next_delivery(initial_state(),'4')
+            line,source=await ai.commentary(ball)
+            self.assertEqual(source,'llm')
+            replay_line,replay_source=await ai.commentary({**ball,'seq':ball['seq']+1})
+            self.assertEqual((replay_line,replay_source),(line,'llm cached'))
+            self.assertEqual(len(calls),1)
+            self.assertEqual(calls[0]['reasoning_effort'],'low')
+            self.assertEqual(calls[0]['max_completion_tokens'],1024)
+            schema=calls[0]['response_format']['json_schema']
+            self.assertTrue(schema['strict'])
+            self.assertEqual(schema['schema']['properties']['choice']['enum'],['0','1'])
+            self.assertFalse(schema['schema']['additionalProperties'])
+            self.assertNotIn('max_tokens',calls[0])
+            _,other=next_delivery(state,'6')
+            self.assertEqual((await ai.commentary(other))[1],'llm')
+            self.assertEqual(len(calls),2)
+            self.assertEqual(ai.status()['cacheHits'],1)
+            self.assertEqual(ai.status()['validResponses'],2)
+            self.assertNotIn(ai.key,json.dumps(ai.status()))
+        finally:await ai.client.aclose()
+
+    async def test_429_honours_cooldown_and_moderation_fails_closed(self):
+        ai=AI(); ai.key='test-only'
+        await ai.client.aclose()
+        calls=[]
+        def handler(request):
+            calls.append(request)
+            return httpx.Response(429,headers={'Retry-After':'30'},json={'error':{'message':'quota'}})
+        ai.client=httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        try:
+            _,ball=next_delivery(initial_state(),'1')
+            self.assertEqual((await ai.commentary(ball))[1],'local fallback')
+            self.assertIsNone(await ai.moderate('Great batting!'))
+            self.assertEqual(len(calls),1)
+            self.assertEqual(ai.status()['lastError'],'http_429')
+            self.assertGreater(ai.status()['cooldownSeconds'],0)
+            self.assertEqual(ai.status()['cacheEntries'],0)
+        finally:await ai.client.aclose()
+
+    async def test_request_budget_and_valid_cache_after_cap(self):
+        ai=AI(); ai.key='test-only'; ai.max_minute=2; ai.max_day=2
+        await ai.client.aclose()
+        calls=[]
+        def handler(request):
+            calls.append(request)
+            return model_response(request,'0')
+        ai.client=httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        try:
+            state,ball=next_delivery(initial_state(),'4')
+            self.assertEqual((await ai.commentary(ball))[1],'llm')
+            self.assertEqual(await ai.choose('Choose',{}, {'0':'allowed'}),'0')
+            self.assertIsNone(await ai.choose('Choose',{}, {'0':'allowed'}))
+            self.assertEqual((await ai.commentary(ball))[1],'llm cached')
+            self.assertEqual(len(calls),2)
+            self.assertEqual(ai.status()['skipped'],1)
+            self.assertEqual(ai.status()['requestsInLast24Hours'],2)
+        finally:await ai.client.aclose()
+
+    async def test_background_reserves_interactive_budget(self):
+        ai=AI(); ai.key='test-only'; ai.max_minute=5; ai.max_day=10
+        await ai.client.aclose()
+        calls=[]
+        def handler(request):
+            calls.append(request)
+            return model_response(request,'ALLOW')
+        ai.client=httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        try:
+            for _ in range(3):
+                self.assertEqual(await ai.choose('Choose',{}, {'ALLOW':'valid'},purpose='commentary'),'ALLOW')
+            self.assertIsNone(await ai.choose('Choose',{}, {'ALLOW':'valid'},purpose='commentary'))
+            self.assertEqual(ai.status()['lastByPurpose']['commentary'],'interactive_reserve')
+            self.assertTrue(await ai.moderate('Great shot!'))
+            self.assertTrue(await ai.moderate('Amazing batting!'))
+            self.assertIsNone(await ai.moderate('Another great shot!'))
+            self.assertEqual(ai.status()['lastByPurpose']['moderation'],'minute_cap')
+            self.assertEqual(len(calls),5)
+            self.assertEqual(ai.status()['requestsInLastMinute'],5)
+        finally:await ai.client.aclose()
+
+    async def test_model_rejection_is_distinct_from_unavailable(self):
+        ai=AI(); ai.key='test-only'
+        await ai.client.aclose()
+        answers=iter(['BLOCK','ALLOW','invalid'])
+        def handler(request):
+            return model_response(request,next(answers))
+        ai.client=httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        try:
+            self.assertIs(await ai.moderate('Message one'),False)
+            self.assertIs(await ai.moderate('Message two'),True)
+            self.assertIsNone(await ai.moderate('Message three'))
+            self.assertEqual(ai.status()['lastByPurpose']['moderation'],'invalid_model_choice')
+        finally:await ai.client.aclose()
+
+    async def test_groq_strict_moderation_schema_and_defensive_validation(self):
+        ai=AI(); ai.key='test-only'
+        ai.base='https://api.groq.com/openai/v1'; ai.model='openai/gpt-oss-20b'
+        await ai.client.aclose()
+        results=iter([
+            ('{"choice":"ALLOW"}','stop'),
+            ('{"choice":"BLOCK"}','stop'),
+            ('ALLOW because it is safe','stop'),
+            ('{"choice":"ALLOW","extra":true}','stop'),
+            ('{"choice":"UNKNOWN"}','stop'),
+            ('{"choice":"ALLOW"}','length'),
+            ('{"choice":"ALLOW"}','content_filter'),
+            ('{"choice":["ALLOW"]}','stop'),
+        ])
+        def handler(request):
+            payload=json.loads(request.content)
+            schema=payload['response_format']['json_schema']
+            self.assertTrue(schema['strict'])
+            self.assertEqual(schema['schema']['properties']['choice']['enum'],['ALLOW','BLOCK'])
+            self.assertEqual(schema['schema']['required'],['choice'])
+            content,reason=next(results)
+            return httpx.Response(200,json={'choices':[{'message':{'content':content},'finish_reason':reason}]})
+        ai.client=httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        try:
+            self.assertIs(await ai.moderate('Great batting, go team!'),True)
+            self.assertIs(await ai.moderate('Message for moderation'),False)
+            for error in ['invalid_model_choice','invalid_model_choice','invalid_model_choice',
+                          'truncated_model_response','model_refusal','invalid_model_choice']:
+                self.assertIsNone(await ai.moderate('Message for moderation'))
+                self.assertEqual(ai.status()['lastByPurpose']['moderation'],error)
+            self.assertEqual(ai.status()['validResponses'],2)
+            self.assertEqual(ai.status()['failures'],6)
+            self.assertEqual(ai.status()['outputFormat'],'strict_json_schema')
+        finally:await ai.client.aclose()
+
+    async def test_other_provider_keeps_exact_id_compatibility(self):
+        ai=AI(); ai.key='test-only'; ai.base='https://example.test/v1'
+        await ai.client.aclose()
+        def handler(request):
+            payload=json.loads(request.content)
+            self.assertNotIn('response_format',payload)
+            return model_response(request,'ALLOW')
+        ai.client=httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        try:
+            self.assertTrue(await ai.moderate('Great batting!'))
+            self.assertEqual(ai.status()['outputFormat'],'exact_choice_id')
+        finally:await ai.client.aclose()
+
+    async def test_invalid_choice_is_not_cached(self):
+        ai=AI(); ai.key='test-only'
+        await ai.client.aclose()
+        values=iter(['invented','0'])
+        def handler(request):
+            return model_response(request,next(values))
+        ai.client=httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        try:
+            _,ball=next_delivery(initial_state(),'2')
+            self.assertEqual((await ai.commentary(ball))[1],'local fallback')
+            self.assertEqual(ai.status()['cacheEntries'],0)
+            self.assertEqual((await ai.commentary(ball))[1],'llm')
+            self.assertEqual((await ai.commentary(ball))[1],'llm cached')
+            self.assertEqual(ai.status()['requests'],2)
+        finally:await ai.client.aclose()
+
+    async def test_model_latency_does_not_block_ball_commit_or_fanout(self):
+        runtime=Runtime(Store(':memory:')); runtime.ai.key='test-only'
+        gate=asyncio.Event()
+        queue=runtime.hub.subscribe()
+        async def delayed_commentary(ball):
+            await gate.wait()
+            return ('Verified delivery commentary','llm')
+        try:
+            with patch.object(runtime.ai,'commentary',side_effect=delayed_commentary):
+                ball=runtime.advance()
+                event=queue.get_nowait()
+                self.assertEqual((event['type'],event['seq']),('ball',ball['seq']))
+                self.assertEqual(runtime.db.get_state()['seq'],ball['seq'])
+                gate.set()
+                enriched=await asyncio.wait_for(queue.get(),1)
+                self.assertEqual((enriched['type'],enriched['seq']),('commentary',ball['seq']))
+                self.assertEqual(runtime.db.replay(0)[0]['commentarySource'],'llm')
+        finally:
+            await asyncio.gather(*runtime.tasks,return_exceptions=True)
+            await runtime.ai.client.aclose(); runtime.db.conn.close()
 
     async def test_invalid_model_response_no_invented_stats(self):
         ai=AI();ai.key='not-a-real-key'

@@ -22,7 +22,7 @@ Every delivery is written using `(match_id, seq)` as the primary key. The simula
 
 ### Why aren't LLM requests blocking score updates?
 
-`Runtime.advance()` writes and commits the score and ball, emits it immediately, then schedules `enhance()` as a background coroutine. Commentary enrichment is a separate message with the same seq, never a second delivery. LLM requests have finite timeouts and bounded active concurrency. A known-safe local line is always available; invalid or unavailable model output falls back rather than stalling WebSockets.
+`Runtime.advance()` writes and commits the score and ball, emits it immediately, then schedules `enhance()` as a background coroutine. Commentary enrichment is a separate message with the same seq, never a second delivery. LLM requests have finite timeouts, bounded active concurrency, rolling process-local request limits, shared error cooldowns and exact-input caching of validated commentary. Background commentary is limited to 60% of the rolling quota and two dedicated slots, preserving capacity for questions and moderation. Cached AI selections are honestly labeled, and failures are never cached. A known-safe local line is always available; invalid or unavailable model output falls back rather than stalling WebSockets.
 
 ### How do you stop AI inventing statistics?
 
@@ -39,6 +39,7 @@ Socket memory, network egress, connection lifecycle, and synchronous serializati
 ### What broke during development, and what was fixed?
 
 - Startup failed in the execution environment because the HTTP client tried to use an inherited SOCKS proxy without its Python optional dependency. The model client now uses explicit direct HTTP transport (`trust_env=False`) rather than implicit proxy settings.
+- In the candidate's real-provider smoke test on 23 December, Q&A succeeded on a retry but a harmless chat message returned 422. The original moderation path conflated provider unavailability with abuse. The follow-up gives interactive requests reserved quota and separate concurrency, and returns 503 when moderation cannot classify a message, without publishing it. A confirmed moderation rejection still returns 422. The exact original provider failure category was not captured. A later real retest exposed `invalid_model_choice` specifically for moderation, so the Groq GPT-OSS adapter now requests strict JSON-schema choices and independently validates the shape, enum and completion status. The local mock strict smoke test passes, but the real-provider retest of the schema change is pending.
 - A mocked invalid model choice could incorrectly be labeled as `llm` even if the selected text fell back. The code now checks membership in the permitted choice IDs for both output and source label.
 - A long demo could accumulate large historical data. Event payload compression and bounded HTTP stream batches reduce disk and memory pressure, preserving the required full replay contract.
 - A browser QA attempt could not launch Chromium because its executable was unavailable. The visual/interaction test is not signed off; perform it yourself on the actual host.

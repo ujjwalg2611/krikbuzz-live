@@ -1,13 +1,28 @@
-# Submission material (fill after public deployment)
+# Round 2 — submission form
 
-**Repository URL:** [Paste your actual public/evaluator-accessible GitHub repository URL]
+**Deadline:** Sunday 27 December 2026, 11:59 PM IST. Links lock on submission. Live link must remain active through 31 January 2027.
 
-**Live URL:** [Paste the actual publicly reachable HTTPS match-centre URL]
+**GitHub repository URL:** Paste the actual public GitHub URL after pushing your repository.
 
-**Three lines on the build:**
+**Live link:** Paste the actual deployed HTTPS match-centre URL (not localhost, GitHub source code or a ZIP download).
 
-1. Krikbuzz Live is a mobile-first, continuously simulated cricket match centre with durable ball-by-ball scoring, ordered WebSocket fan-out and missed-ball replay.
-2. Fans can register, predict the next over, earn leaderboard points, chat with rate limiting and model-assisted moderation, and see a live scorecard.
-3. A constrained LLM integration enriches delivery commentary and answers match questions using computed stored facts, with asynchronous updates, output validation and safe fallbacks.
+## What you built, in three lines (under 600 characters)
 
-Use this description only after confirming the provider and live link actually work. The current package includes real-LLM integration but uses local fallback when no key is provided. Retain the actual Git history, keep the live server up until the specified date, and be ready to explain AI assistance in the walkthrough.
+Krikbuzz Live streams simulated cricket ball by ball, with durable replay, predictions, a leaderboard and fan chat.
+Built using FastAPI, SQLite, WebSockets and a mobile-first PWA; a constrained LLM selects verified match facts for commentary and Q&A and assists chat moderation.
+Next, I would add Redis/PostgreSQL multi-instance fan-out, broader match coverage and true push notifications.
+
+Use the LLM wording only once real provider operation has been verified; otherwise accurately say "LLM integration with a labeled local fallback."
+
+## Checklist before pressing Submit
+
+- [ ] GitHub repo public, created after 21 Dec, with genuine commits spread across the build days.
+- [ ] No real secrets in files or Git history. .env.example has only template values.
+- [ ] Live link and repo both open in an incognito window without requiring host/repository login.
+- [ ] README has setup, test logins, feature status and AI usage log; .env.example exists.
+- [ ] ARCHITECTURE.md has diagrams, data model and trade-offs.
+- [ ] Required API / WebSocket endpoint names exactly match brief.
+- [ ] Actual real provider tested; public smoke/load tests and browser/device verification completed.
+- [ ] Reviewed source, understand the code and can accurately explain substantial AI assistance.
+
+Do not check the declaration before you have personally reviewed and understood the implementation. AI assistance is permitted but should be candidly documented. The initial repository contains real commits created on 22 December; the requirement for commits spread across the five days remains outstanding. Make genuine improvements on later dates; never backdate or fabricate commits.

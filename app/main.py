@@ -121,7 +121,7 @@ def create_app(db_path=None,auto_sim=True):
     @app.get('/api/health')
     async def health(): return {'status':'ok'}
     @app.get('/api/status')
-    async def status(): return {'aiMode':rt().ai.mode,'connectedFans':len(rt().hub.clients)}
+    async def status(): return {'aiMode':rt().ai.mode,'connectedFans':len(rt().hub.clients),'aiProvider':rt().ai.status()}
     @app.post('/api/auth/signup',status_code=201)
     async def signup(body:Signup):
         email=body.email.strip().lower(); name=body.name.strip()
@@ -202,7 +202,10 @@ def create_app(db_path=None,auto_sim=True):
             c.execute('INSERT INTO chat_attempts VALUES (?,?,?)',(u['id'],id,now)); c.execute('COMMIT')
         except Exception:
             c.execute('ROLLBACK'); raise
-        if not await rt().ai.moderate(msg): raise HTTPException(422,'Message blocked by moderation (or moderation unavailable).')
+        moderation=await rt().ai.moderate(msg)
+        if moderation is None:
+            raise HTTPException(503,'AI moderation is temporarily unavailable. Please try again later.',headers={'Retry-After':'10'})
+        if not moderation: raise HTTPException(422,'Message blocked by moderation.')
         cursor=c.execute('INSERT INTO chat(match_id,user_id,text,created) VALUES (?,?,?,?)',(id,u['id'],msg,now))
         data={'id':cursor.lastrowid,'text':msg,'created':now,'name':u['name'],'userId':u['id']}
         rt().hub.emit({'type':'chat','message':data}); return {'message':data}

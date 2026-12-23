@@ -27,9 +27,24 @@ Copy `.env.example` to `.env` (Windows: `Copy-Item .env.example .env`; macOS/Lin
 python -m uvicorn app.main:app --env-file .env --host 127.0.0.1 --port 8000 --workers 1
 ```
 
-`LLM_API_KEY` activates commentary, Q&A and moderation via an OpenAI-compatible endpoint (e.g. Groq or OpenRouter; use a model available in your own account). If omitted, a deterministic fallback is visibly labeled. **A configured, working provider is necessary for the mandatory real-LLM feature.** The project does not include a live provider key. The admin account is created only from trusted server environment variables on first startup; public signup always creates a fan. For a fresh local test DB the admin can be set separately; setting an existing fan email as an admin is rejected. Stop and restart to load environment changes. Admin credentials are not exposed to the client.
+`LLM_API_KEY` activates commentary, Q&A and moderation via an OpenAI-compatible endpoint (e.g. Groq or OpenRouter; use a model available in your own account). If omitted, a deterministic fallback is visibly labeled. **A configured, working provider is necessary for the mandatory real-LLM feature.** The project does not include a live provider key. The current suggested Groq model is `openai/gpt-oss-20b`; check model availability and limits in your own account. Older Llama 3.3 may be restricted to enterprise users. The admin account is created only from trusted server environment variables on first startup; public signup always creates a fan. For a fresh local test DB the admin can be set separately; setting an existing fan email as an admin is rejected. Stop and restart to load environment changes. Admin credentials are not exposed to the client.
+
+## Test logins
+
+No credentials for a real user, deployment admin, API key or token are committed. Public signup is enabled so evaluators can test without receiving any secret:
+
+| Role | How to test |
+|---|---|
+| Fan | Open the app and use Sign up with your own disposable test email, display name and password (at least 8 characters); then log out and log in using those same values. |
+| Admin (local only) | In your private .env set ADMIN_EMAIL to a new local test email and ADMIN_PASSWORD to a generated unique value of at least 12 characters. Start a fresh local database, then use /api/auth/login. Admin credentials are never distributed via the public repo. |
+| Visitor | Open the live URL in incognito without a login; the live scorecard/feed is public. |
+
+Run `python scripts/smoke_test.py --url http://127.0.0.1:8000` to create a disposable fan, verify signup/login, token revocation, replay and permissions. The script generates its own password and does not print it. For evaluator convenience, public signup avoids a shared account whose predictions might conflict with another evaluator's.
 
 ## Architecture
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the standalone system and sequence diagrams, data model and trade-offs.
+
 
 ```text
                   HTTPS / REST                     WebSocket /ws?matchId=demo&since=N
@@ -70,7 +85,7 @@ All routes are same-origin; POST JSON requests use `Content-Type: application/js
 | WS | `/ws?matchId=demo&since=12` | JSON events (`type: ball`, monotonically increasing `seq`), ordered catch-up, `ready`, then live events |
 | POST | `/api/matches/demo/predictions` | `{innings,over,bucket}`; buckets `0-5`, `6-10`, `11+`; optional `cycle` protects against stale UI |
 | GET | `/api/matches/demo/leaderboard` | `{leaderboard:[...]}`; accumulated points |
-| POST | `/api/matches/demo/chat` | `{text}`; 201 or 422 for blocked abuse; 429 on sixth attempt in 10 seconds |
+| POST | `/api/matches/demo/chat` | `{text}`; 201 on success; 422 for blocked abuse; 429 on sixth attempt in 10 seconds; 503 when configured moderation is unavailable |
 | POST | `/api/matches/demo/ask` | `{question}` → `{answer,source,asOfSeq}` |
 | POST | `/api/matches/demo/simulate` | Admin bearer token only; advances one delivery |
 
@@ -91,10 +106,19 @@ A delivery includes `type`, `seq`, `cycle`, `innings`, `over`, `ball`, `runs`, `
 ### AI design and safety
 
 1. The simulator commits a ball, state and settlement, then immediately emits the ball. A valid local one-line commentary exists at commit time.
-2. If an LLM is configured, an asynchronous request selects a correct, ball-only commentary phrase from a closed list. The selected phrase is stored and broadcast as a commentary update. Feed latency does not depend on the provider.
+2. If an LLM is configured, an asynchronous request selects a correct, ball-only commentary phrase from a closed list. Identical delivery facts and identical phrase choices can reuse an already validated model selection (marked `llm cached`); new successful responses are marked `llm`. Fallback or invalid choices are never cached. The selected phrase is stored and broadcast as a commentary update. Feed latency does not depend on the provider.
 3. Ask the match calculates facts from a captured state and only gives the LLM a list of allowable factual answers; the returned choice ID is validated. The browser displays the exact persisted-data-derived answer and `asOfSeq` for transparency. Unsupported requests are refused. The LLM cannot output raw unvalidated statistics.
-4. Chat first checks basic abuse patterns and a database-backed sliding attempt limit; the model then classifies remaining messages. The configured model failing/unavailable does not permit unmoderated messages: it blocks with 422. The no-key fallback has a limited local abuse filter and is not equivalent to model moderation.
+4. Chat first checks basic abuse patterns and a database-backed sliding attempt limit; the model then classifies remaining messages. The configured model failing/unavailable does not permit unmoderated messages: it returns 503 without storing or broadcasting the message. Actual abuse returns 422. The no-key fallback has a limited local abuse filter and is not equivalent to model moderation.
 5. At innings end the app stores three calculated highlights; the configured model can choose their ordering. No invented scores are accepted.
+
+### AI request budgets and troubleshooting
+
+- At a 2.5-second ball interval, naïvely calling the model for every ball could make 34,560 commentary requests a day, before questions, summaries or chat.
+- The adapter caches at most 256 successful exact-fact commentary selections, and enforces rolling process-local caps across all provider calls. The defaults are 20 requests per minute and 1,000 per 24 hours; set `LLM_MAX_REQUESTS_PER_MINUTE` and `LLM_MAX_REQUESTS_PER_DAY` within your actual account limits. Background commentary and summaries stop sending new provider requests after 60% of either rolling total is used, reserving headroom for questions and moderation. All calls still count toward the same hard caps. These are not account-wide or persistent billing limits; they reset when the server restarts.
+- A 429 response triggers a shared cooldown respecting numeric Retry-After. Other connection/provider errors receive short cooldowns. The timeout covers both queue wait and API call, so live scoring never waits for AI.
+- `GET /api/status` includes `aiProvider` counters (requests, valid responses, failures, skipped, cacheHits, cooldownSeconds, lastError, lastByPurpose, current minute usage and background thresholds), without returning API keys or raw provider errors. A configured key alone is not proof of model operation. For Groq GPT-OSS 20B/120B, the adapter requests a strict JSON object with one enumerated choice ID, reports `outputFormat: strict_json_schema`, validates the response locally and rejects truncated, refused or invalid results. Other providers retain exact-ID output for compatibility. See [Groq Structured Outputs](https://console.groq.com/docs/structured-outputs).
+- With the provider unavailable or the budget exhausted, new commentary and supported questions use the clearly labeled fallback; cached valid commentary may still be used. Chat with a configured provider fails closed. Summaries still have calculated local highlights. A genuine provider must be configured and working for mandatory AI scoring.
+- Run `python scripts/smoke_test.py --url http://127.0.0.1:8000 --require-llm` to test real model-selected answers/commentary and model-mediated safe chat before deploying.
 
 ## Verification
 
@@ -111,6 +135,26 @@ python scripts/load_test.py --url http://127.0.0.1:8000 --clients 50 --balls 3
 ```
 
 See `TEST_RESULTS.md` for actual observed test results; rerun the load test against the deployed URL before submission. The `scripts/load_test.py` harness opens actual simultaneous WebSockets, verifies 150 deliveries, common sequences, under-one-second local latency, and ordered reconnection replay.
+
+## Feature status (local implementation only)
+
+| Brief requirement | Status |
+|---|---|
+| M1 Authentication and roles | Implemented; tests passed |
+| M2 Live scoring/feed | Implemented; tests passed |
+| M3 Realtime delivery, missed-ball replay | Implemented; real local 50-client test passed |
+| M4 Over predictions and leaderboard | Implemented; tests passed |
+| M5 Fan chat | Implemented; local moderation and rate-limit tests passed. A configured LLM is needed for real model moderation. |
+| M6 AI commentary and Q&A | Integrated, with validated output and safe fallback; mocked provider tested, real key/provider needed |
+| M7 Product quality | Responsive UI and accessibility basics implemented; browser visual QA outstanding |
+| G1 Two-instance Redis scaling | Not implemented; scale-up design in ARCHITECTURE.md |
+| G2 Innings summaries | Implemented; optional LLM enrichment requires provider |
+| Bonus PWA / voice | Implemented; browser/device capability and offline behavior need real-browser testing |
+| Bonus wicket notifications | Local foreground alerts only; server push not implemented |
+
+## AI usage log
+
+Development used ChatGPT with substantial assistance for architecture, code, testing, deployment and documentation. The runtime LLM adapter uses a real external provider only if configured, otherwise a labeled local fallback. See [AI_USAGE.md](AI_USAGE.md) for detailed development and runtime usage, verified checks and remaining limitations. The candidate must review the code and add only genuine personal verification and improvement entries.
 
 ## Scope and known limitations
 
