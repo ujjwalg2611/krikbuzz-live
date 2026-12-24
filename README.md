@@ -106,24 +106,25 @@ A delivery includes `type`, `seq`, `cycle`, `innings`, `over`, `ball`, `runs`, `
 ### AI design and safety
 
 1. The simulator commits a ball, state and settlement, then immediately emits the ball. A valid local one-line commentary exists at commit time.
-2. If an LLM is configured, an asynchronous request selects a correct, ball-only commentary phrase from a closed list. Identical delivery facts and identical phrase choices can reuse an already validated model selection (marked `llm cached`); new successful responses are marked `llm`. Fallback or invalid choices are never cached. The selected phrase is stored and broadcast as a commentary update. Feed latency does not depend on the provider.
+2. If an LLM is configured, asynchronous enrichment selects a correct commentary template for the nine possible abstract delivery outcomes. The template choice uses only the outcome, runs, legality and wicket facts; the actual player name is inserted from the current ball. SQLite persists model-validated template IDs, so subsequent matching balls and restarts reuse the selection (marked `llm cached`); new successful responses are marked `llm`. Fallback or invalid choices are never cached. The rendered phrase is stored and broadcast as a commentary update. Feed latency does not depend on the provider.
 3. Ask the match calculates facts from a captured state and only gives the LLM a list of allowable factual answers; the returned choice ID is validated. The browser displays the exact persisted-data-derived answer and `asOfSeq` for transparency. Unsupported requests are refused. The LLM cannot output raw unvalidated statistics.
 4. Chat first checks basic abuse patterns and a database-backed sliding attempt limit; the model then classifies remaining messages. The configured model failing/unavailable does not permit unmoderated messages: it returns 503 without storing or broadcasting the message. Actual abuse returns 422. The no-key fallback has a limited local abuse filter and is not equivalent to model moderation.
-5. At innings end the app stores three calculated highlights; the configured model can choose their ordering. No invented scores are accepted.
+5. At innings end the app stores three calculated highlights; the configured model chooses their ordering for one of three abstract innings contexts. Only the ordering is cached, never the numbers or player names.
 
 ### AI request budgets and troubleshooting
 
 - At a 2.5-second ball interval, naïvely calling the model for every ball could make 34,560 commentary requests a day, before questions, summaries or chat.
-- The adapter caches at most 256 successful exact-fact commentary selections, and enforces rolling process-local caps across all provider calls. The defaults are 20 requests per minute and 1,000 per 24 hours; set `LLM_MAX_REQUESTS_PER_MINUTE` and `LLM_MAX_REQUESTS_PER_DAY` within your actual account limits. Background commentary and summaries stop sending new provider requests after 60% of either rolling total is used, reserving headroom for questions and moderation. All calls still count toward the same hard caps. These are not account-wide or persistent billing limits; they reset when the server restarts.
-- A 429 response triggers a shared cooldown respecting numeric Retry-After. Other connection/provider errors receive short cooldowns. The timeout covers both queue wait and API call, so live scoring never waits for AI.
-- `GET /api/status` includes `aiProvider` counters (requests, valid responses, failures, skipped, cacheHits, cooldownSeconds, lastError, lastByPurpose, current minute usage and background thresholds), without returning API keys or raw provider errors. A configured key alone is not proof of model operation. For Groq GPT-OSS 20B/120B, the adapter requests a strict JSON object with one enumerated choice ID, reports `outputFormat: strict_json_schema`, validates the response locally and rejects truncated, refused or invalid results. Other providers retain exact-ID output for compatibility. See [Groq Structured Outputs](https://console.groq.com/docs/structured-outputs).
+- The adapter lazily warms up to nine delivery template IDs plus three summary-context ordering IDs per model and prompt version, with an upper bound of 256 stored choices per provider/model. Repeated abstract inputs and candidate templates use the persisted selection, so new deliveries do not require new requests simply because a player or innings changes. Each provider attempt is reserved in SQLite before HTTP, and the rolling request ledger and cooldown survive restarts on the same disk. Defaults of 5 requests/minute and 80 per rolling 24 hours leave headroom below the candidate's confirmed 10/minute and 100/day Groq limits. Background work stops attempting uncached variants at 60% of either cap. The ledger is local to one database/provider/model, not an organization-wide token/spending limit; other clients and upstream token quotas can still cause HTTP 429.
+- A 429 response triggers a shared cooldown respecting numeric Retry-After. The cooldown deadline is persisted. Other connection/provider errors receive short cooldowns. The timeout covers both queue wait and API call, so live scoring never waits for AI.
+- `GET /api/status` includes `aiProvider` counters (requests, valid responses, failures, skipped, cacheHits, cooldownSeconds, lastError, lastByPurpose, current minute usage, persistent-budget flag, cache strategy and background thresholds), without returning API keys or raw provider errors. A configured key alone is not proof of model operation. For Groq GPT-OSS 20B/120B, the adapter requests a strict JSON object with one enumerated choice ID, reports `outputFormat: strict_json_schema`, validates the response locally and rejects truncated, refused or invalid results. Other providers retain exact-ID output for compatibility. See [Groq Structured Outputs](https://console.groq.com/docs/structured-outputs).
 - With the provider unavailable or the budget exhausted, new commentary and supported questions use the clearly labeled fallback; cached valid commentary may still be used. Chat with a configured provider fails closed. Summaries still have calculated local highlights. A genuine provider must be configured and working for mandatory AI scoring.
 - Run `python scripts/smoke_test.py --url http://127.0.0.1:8000 --require-llm` to test real model-selected answers/commentary and model-mediated safe chat before deploying.
 
 ## Verification
 
 ```sh
-python -m unittest discover -v
+python -m unittest discover -s tests -v
+python scripts/ai_budget_test.py
 node --check static/app.js
 node --check static/sw.js
 ```
@@ -134,7 +135,7 @@ While a dedicated server is running, use:
 python scripts/load_test.py --url http://127.0.0.1:8000 --clients 50 --balls 3
 ```
 
-See `TEST_RESULTS.md` for actual observed test results; rerun the load test against the deployed URL before submission. The `scripts/load_test.py` harness opens actual simultaneous WebSockets, verifies 150 deliveries, common sequences, under-one-second local latency, and ordered reconnection replay.
+See `TEST_RESULTS.md` and `DAY3_TEST_RESULTS.md` for actual observed test results; rerun the load test against the deployed URL before submission. The `scripts/load_test.py` harness opens actual simultaneous WebSockets, verifies 150 deliveries, common sequences, under-one-second local latency, and ordered reconnection replay.
 
 ## Feature status (local implementation only)
 
@@ -145,7 +146,7 @@ See `TEST_RESULTS.md` for actual observed test results; rerun the load test agai
 | M3 Realtime delivery, missed-ball replay | Implemented; real local 50-client test passed |
 | M4 Over predictions and leaderboard | Implemented; tests passed |
 | M5 Fan chat | Implemented; local moderation and rate-limit tests passed. A configured LLM is needed for real model moderation. |
-| M6 AI commentary and Q&A | Integrated, with validated output and safe fallback; mocked provider tested, real key/provider needed |
+| M6 AI commentary and Q&A | Integrated with validated output, persistent template cache and safe fallback; candidate observed real Q&A and a valid structured response; full real-provider smoke test remains pending |
 | M7 Product quality | Responsive UI and accessibility basics implemented; browser visual QA outstanding |
 | G1 Two-instance Redis scaling | Not implemented; scale-up design in ARCHITECTURE.md |
 | G2 Innings summaries | Implemented; optional LLM enrichment requires provider |
@@ -161,8 +162,8 @@ Development used ChatGPT with substantial assistance for architecture, code, tes
 - A single always-on process is intentional for Build level. Use **exactly one worker/replica** with SQLite. The optional Redis 2-instance fan-out is not implemented or claimed. See the walkthrough for a concrete production scale-up design.
 - This is a simplified short-format simulator. No-ball free hits, detailed dismissal types, complex extras and real-world scoring laws outside the simulated outcomes are not modeled. Legal-ball counts, runs, extras, wickets, score and run rate for modeled deliveries are tested.
 - Browser notification support is a local wicket alert while the page is open, not server push. PWA shell and saved scorecard are implemented; voice recognition availability depends on the browser. Visual browser QA could not be run in the build environment because Chromium was unavailable.
-- The live HTTP provider was not available in the build environment. LLM parsing and output validation were tested with mocked responses; set a valid API key/model and verify real calls before submission. After provider saturation, commentary stays available locally.
+- The assistant tested mocked provider responses; the candidate observed genuine Groq responses and repeated HTTP 429 on Day 2. Complete live-provider smoke testing is still required. The free account cannot provide unlimited interactive AI; when exhausted, cached commentary remains available, supported questions fall back, and configured moderation returns 503 rather than exposing unmoderated messages.
 - Persistent storage and replay are unbounded by design to satisfy “every missed ball”. Monitor disk usage and reserve sufficient space. Compression reduces the event log; backups and retention for production belong to an ops plan. Large historical replay requests may still be large.
-- This package is a fresh local Git repository authored with AI assistance in the permitted build period. No external hosting or public Git repository has been provisioned. Do not submit a localhost URL; publish and test an actual HTTPS deployment.
+- The candidate has pushed the project to their existing competition GitHub repository. Hosting and public HTTPS verification remain pending. Do not submit a localhost URL.
 
 For a step-by-step deployment use `DEPLOYMENT.md`. For the assessment walkthrough, read `WALKTHROUGH.md`. Review and personally verify your code and explain accurately where AI assisted.

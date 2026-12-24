@@ -40,6 +40,9 @@ One Uvicorn worker runs the simulator and hub together. All clients share a matc
 | `chat` | `id` | Moderated messages, match, sender and timestamp |
 | `chat_attempts` | Indexed `(user_id, match_id, created)` | Sliding 5-attempts-in-10-seconds limit |
 | `summaries` | `(match_id, cycle, innings)` | Three factual highlights per ended innings |
+| `ai_requests` | Indexed `(scope, requested)` | Timestamp for each reserved provider attempt; 24-hour pruning |
+| `ai_cooldowns` | `scope` | Persisted provider retry deadline |
+| `ai_choices` | `(scope, cache_key)` | Versioned template selection ID, not a cached score or fan message |
 
 ```mermaid
 erDiagram
@@ -104,12 +107,12 @@ All match statistics come from stored state and delivery events. The LLM cannot 
 
 | Feature | LLM input | Permitted output | Fallback |
 |---|---|---|---|
-| Commentary | Delivery facts only | One valid prepared phrase ID | Local factual phrase |
+| Commentary | Abstract delivery facts and templates | One valid prepared template ID; actual batter inserted locally | Local factual phrase |
 | Ask the match | Question and computed answer candidates | One fact ID or UNKNOWN | Supported local fact or refusal |
 | Moderation | Fan message | ALLOW or BLOCK | Configured provider failure blocks; no-key mode uses limited local filtering |
-| Innings summary | Computed highlights | Valid ordering of highlights | Factual stored highlights |
+| Innings summary | One of three computed contexts | Valid ordering of freshly computed highlights | Factual stored highlights |
 
-The provider URI, model, key and request-limit settings come from the deployment environment. Four concurrent LLM calls are permitted: two for background work and two for interactive questions/moderation. Background calls have a five-second HTTP timeout and eight-second total deadline; interactive calls have a ten-second HTTP timeout and twelve-second total deadline. The total deadline includes semaphore waiting. New model requests reserve a slot in rolling per-minute and per-24-hour windows before sending. Background requests stop after 60% of either total has been used to reserve capacity for interactive calls. Busy background tasks skip enrichment rather than queue indefinitely. A process-local 256-entry LRU cache reuses validated commentary only for identical delivery facts and candidate phrases. HTTP 429 triggers a shared cooldown respecting numeric Retry-After; errors are categorized without storing credentials or response bodies. LLM errors cannot roll back the scoring transaction. For Groq GPT-OSS 20B/120B, strict JSON Schema constrains decoding to a single required string field, choice, with an enum of known IDs and no extra fields. The server independently checks exact shape, membership and completion status. The provider-specific completion-token ceiling is 1024 to allow reasoning plus final JSON; other providers retain legacy exact-ID responses. Status counters and per-purpose last outcomes are available at /api/status; they reset on process restart and are not account-wide billing guarantees.
+The provider URI, model, key and request-limit settings come from the deployment environment. Four concurrent LLM calls are permitted: two for background work and two for interactive questions/moderation. Background calls have a five-second HTTP timeout and eight-second total deadline; interactive calls have a ten-second HTTP timeout and twelve-second total deadline. The total deadline includes semaphore waiting. New model requests reserve a slot in rolling per-minute and per-24-hour windows before sending. Background requests stop after 60% of either total has been used to reserve capacity for interactive calls. Busy background tasks skip enrichment rather than queue indefinitely. SQLite stores each reservation before sending HTTP and reloads the rolling ledger on startup. The cache stores up to 256 validated abstract template IDs per hashed provider/model scope: nine outcome shapes and three summary contexts are sufficient for the current simulator and prompt version. The cache key hashes the version, task, abstract facts and permitted templates. Both cached choices and retry deadlines survive restarts on the same disk. Concurrent misses for an identical key do not duplicate provider requests. HTTP 429 triggers a shared cooldown respecting numeric Retry-After; errors are categorized without storing credentials or response bodies. LLM errors cannot roll back the scoring transaction. For Groq GPT-OSS 20B/120B, strict JSON Schema constrains decoding to a single required string field, choice, with an enum of known IDs and no extra fields. The server independently checks exact shape, membership and completion status. The provider-specific completion-token ceiling is 1024 to allow reasoning plus final JSON; other providers retain legacy exact-ID responses. Status counters and per-purpose last outcomes are available at /api/status. Runtime counters reset on restart, but rolling reservations, valid template IDs and cooldown deadlines do not. The ledger does not account for other applications or upstream token limits.
 
 ## Trade-offs and next steps
 
@@ -118,7 +121,7 @@ The provider URI, model, key and request-limit settings come from the deployment
 | Single FastAPI process and in-memory hub | Small and easy to deploy; ordered commits and fan-out without cross-worker races | Use exactly one worker; future Redis pub/sub plus dedicated simulator leader for multi-instance fan-out |
 | SQLite WAL and compressed payloads | Transactional persistence without a separate DB server; compact replay history | Long-running log grows; disk monitoring and backup are required; migrate to PostgreSQL for distributed writes |
 | Store score snapshot with each ball | Fast scoreboard and replay reconstruction | Larger records; consider checkpoints and compact event schema at scale |
-| Constraint-based LLM, bounded cache and process-local budgets | Prevents invented statistics, reduces repeated requests and preserves latency | Cache/budgets reset on restart; budget exhaustion causes labeled fallback and configured chat fails closed; use a shared budget/metrics store if scaling horizontally |
+| Constraint-based LLM, persistent template cache and request ledger | Prevents invented statistics, reduces repeated requests and preserves latency | Fresh interactive requests still consume finite provider quota; exhaustion causes labeled fallback and configured chat fails closed; use a shared budget/metrics store if scaling horizontally |
 | PWA caching and voice | Useful mobile/offline experience without native app | Browser capability differences; no background server push yet |
 | Simple simulated five-over innings | Produces match transitions and predictions in minutes | Not a complete cricket law simulator; add richer dismissal/extras rules if needed |
 

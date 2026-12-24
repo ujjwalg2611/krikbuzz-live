@@ -39,7 +39,7 @@ class Hub:
 
 class Runtime:
     def __init__(self,store):
-        self.db=store; self.hub=Hub(); self.ai=AI(); self.tasks=set()
+        self.db=store; self.hub=Hub(); self.ai=AI(store); self.tasks=set()
     def background(self,coro):
         task=asyncio.create_task(coro); self.tasks.add(task)
         def done(t):

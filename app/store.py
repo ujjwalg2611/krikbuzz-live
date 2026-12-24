@@ -17,6 +17,11 @@ CREATE TABLE IF NOT EXISTS chat_attempts(user_id TEXT NOT NULL, match_id TEXT NO
 CREATE INDEX IF NOT EXISTS chat_attempt_idx ON chat_attempts(user_id,match_id,created);
 CREATE INDEX IF NOT EXISTS chat_match_idx ON chat(match_id,id);
 CREATE INDEX IF NOT EXISTS prediction_over_idx ON predictions(match_id,cycle,innings,over,status);
+CREATE TABLE IF NOT EXISTS ai_requests(scope TEXT NOT NULL, requested REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS ai_request_idx ON ai_requests(scope,requested);
+CREATE TABLE IF NOT EXISTS ai_cooldowns(scope TEXT PRIMARY KEY, until REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS ai_choices(scope TEXT NOT NULL, cache_key TEXT NOT NULL, choice TEXT NOT NULL, updated REAL NOT NULL, PRIMARY KEY(scope,cache_key));
+CREATE INDEX IF NOT EXISTS ai_choice_updated_idx ON ai_choices(scope,updated);
 CREATE TABLE IF NOT EXISTS summaries(match_id TEXT NOT NULL, cycle INTEGER NOT NULL, innings INTEGER NOT NULL, highlights TEXT NOT NULL, PRIMARY KEY(match_id,cycle,innings));
 '''
 
@@ -30,7 +35,8 @@ def unpack_ball(payload):
 class Store:
     def __init__(self, path=None):
         path = path or os.getenv("DATABASE_PATH", "krikbuzz.sqlite3")
-        if path != ':memory:':
+        self.persistent = path != ':memory:'
+        if self.persistent:
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         self.conn = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
@@ -64,3 +70,25 @@ class Store:
 
     def summaries(self):
         return [{**dict(x), 'highlights': json.loads(x['highlights'])} for x in self.conn.execute('SELECT cycle,innings,highlights FROM summaries WHERE match_id=? ORDER BY cycle DESC,innings DESC LIMIT 6', ('demo',))]
+
+    def load_ai_budget(self, scope, now):
+        self.conn.execute('DELETE FROM ai_requests WHERE requested<=?',(now-86400,))
+        rows=self.conn.execute('SELECT requested FROM ai_requests WHERE scope=? ORDER BY requested',(scope,))
+        requests=[r[0] for r in rows]
+        cooldown=self.conn.execute('SELECT until FROM ai_cooldowns WHERE scope=?',(scope,)).fetchone()
+        return requests, cooldown[0] if cooldown else 0.0
+
+    def record_ai_request(self, scope, now):
+        # Reserve before sending HTTP, even if the process crashes afterwards.
+        self.conn.execute('DELETE FROM ai_requests WHERE scope=? AND requested<=?',(scope,now-86400))
+        self.conn.execute('INSERT INTO ai_requests VALUES (?,?)',(scope,now))
+
+    def record_ai_cooldown(self, scope, until):
+        self.conn.execute('INSERT INTO ai_cooldowns VALUES (?,?) ON CONFLICT(scope) DO UPDATE SET until=max(ai_cooldowns.until,excluded.until)',(scope,until))
+
+    def load_ai_choices(self, scope):
+        return [(r[0],r[1]) for r in self.conn.execute('SELECT cache_key,choice FROM (SELECT cache_key,choice,updated FROM ai_choices WHERE scope=? ORDER BY updated DESC LIMIT 256) ORDER BY updated',(scope,))]
+
+    def save_ai_choice(self, scope, key, choice, now):
+        self.conn.execute('INSERT INTO ai_choices VALUES (?,?,?,?) ON CONFLICT(scope,cache_key) DO UPDATE SET choice=excluded.choice,updated=excluded.updated',(scope,key,choice,now))
+        self.conn.execute('DELETE FROM ai_choices WHERE scope=? AND cache_key NOT IN (SELECT cache_key FROM ai_choices WHERE scope=? ORDER BY updated DESC LIMIT 256)',(scope,scope))

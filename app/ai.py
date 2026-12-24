@@ -1,5 +1,7 @@
 """LLM adapter with constrained outputs. All statistics are calculated in code."""
 import asyncio
+import hashlib
+import math
 import json
 import os
 import re
@@ -19,7 +21,7 @@ def _positive_setting(name, default, maximum):
 
 
 class AI:
-    def __init__(self):
+    def __init__(self, store=None):
         self.key = os.getenv('LLM_API_KEY', '').strip()
         self.base = os.getenv('LLM_BASE_URL', 'https://api.groq.com/openai/v1').rstrip('/')
         self.model = os.getenv('LLM_MODEL', 'openai/gpt-oss-20b')
@@ -30,14 +32,20 @@ class AI:
         self.background_slots = asyncio.Semaphore(2)
         self.last_by_purpose = {}
         # Limits apply across commentary, answers, summaries and moderation.
-        # They are process-local rolling windows, not provider account-wide quotas.
-        self.max_minute = _positive_setting('LLM_MAX_REQUESTS_PER_MINUTE', 20, 600)
-        self.max_day = _positive_setting('LLM_MAX_REQUESTS_PER_DAY', 1000, 100000)
-        self.request_times = deque()
-        self.cooldown_until = 0.0
+        # One simulator process and one database; upstream limits also apply.
+        self.max_minute = _positive_setting('LLM_MAX_REQUESTS_PER_MINUTE', 5, 600)
+        self.max_day = _positive_setting('LLM_MAX_REQUESTS_PER_DAY', 80, 100000)
+        self.store = store
+        # Deliberately independent of the secret: rotating a key for the same
+        # provider/model does not restart the local budget.
+        self.scope = hashlib.sha256(f'{self.base}|{self.model}'.encode()).hexdigest()
+        requests, cooldown = store.load_ai_budget(self.scope,time.time()) if store else ([],0.0)
+        self.request_times = deque(requests)
+        self.cooldown_until = cooldown
         self.requests = self.valid_responses = self.failures = self.skipped = self.cache_hits = 0
         self.last_error = None
-        self.commentary_cache = OrderedDict()
+        self.selection_cache = OrderedDict(store.load_ai_choices(self.scope) if store else [])
+        self.inflight_choices = set()
 
     @property
     def mode(self):
@@ -53,7 +61,7 @@ class AI:
         return False
 
     def _reserve_request(self, purpose='interactive'):
-        now = time.monotonic()
+        now = time.time()
         self._prune_window(now)
         minute_count = sum(t > now - 60 for t in self.request_times)
         if now < self.cooldown_until:
@@ -68,12 +76,14 @@ class AI:
             if (minute_count >= self.max_minute * 3 // 5
                     or len(self.request_times) >= self.max_day * 3 // 5):
                 return self._skip(purpose, 'interactive_reserve')
+        if self.store:
+            self.store.record_ai_request(self.scope,now)
         self.request_times.append(now)
         self.requests += 1
         return True
 
     def status(self):
-        now = time.monotonic()
+        now = time.time()
         self._prune_window(now)
         return {
             'model': self.model if self.key else None,
@@ -83,11 +93,13 @@ class AI:
             'failures': self.failures,
             'skipped': self.skipped,
             'cacheHits': self.cache_hits,
-            'cacheEntries': len(self.commentary_cache),
+            'cacheEntries': len(self.selection_cache),
+            'cacheStrategy': 'delivery_and_summary_templates_v1',
+            'budgetPersistent': bool(self.store and self.store.persistent),
             'requestsInLast24Hours': len(self.request_times),
             'maxRequestsPerDay': self.max_day,
             'maxRequestsPerMinute': self.max_minute,
-            'cooldownSeconds': max(0, round(self.cooldown_until-now)),
+            'cooldownSeconds': max(0, math.ceil(self.cooldown_until-now)),
             'lastError': self.last_error,
             'lastByPurpose': dict(self.last_by_purpose),
             'requestsInLastMinute': sum(t > now - 60 for t in self.request_times),
@@ -100,7 +112,9 @@ class AI:
         self.failures += 1
         self.last_error = category
         self.last_by_purpose[purpose] = category
-        self.cooldown_until = max(self.cooldown_until, time.monotonic()+cooldown)
+        self.cooldown_until = max(self.cooldown_until, time.time()+cooldown)
+        if cooldown and self.store:
+            self.store.record_ai_cooldown(self.scope,self.cooldown_until)
 
     @property
     def strict_choices(self):
@@ -223,8 +237,8 @@ class AI:
             self._fail('invalid_provider_response', purpose=purpose)
         return None
 
-    def commentary_options(self, ball):
-        name, outcome = ball['batsman'], ball['outcome']
+    def commentary_options(self, ball, *, name=None):
+        name, outcome = (ball['batsman'] if name is None else name), ball['outcome']
         if outcome == 'W': return [f'Wicket! {name} is dismissed.', f'{name} is out — a wicket falls.']
         if outcome == 'WD': return ['Wide ball. One extra added; the delivery is not legal.', 'A wide adds one extra to the total.']
         if outcome == 'NB': return ['No-ball. One extra added; the delivery is not legal.', 'An extra for a no-ball; the over continues.']
@@ -233,25 +247,51 @@ class AI:
         if outcome == '6': return [f'Six! {name} sends the score up by six.', f'{name} scores a maximum — six runs.']
         return [f'{name} scores {ball["batRuns"]} run{"s" if ball["batRuns"] != 1 else ""}.', f'{ball["batRuns"]} added to the total by {name}.']
 
+    async def _template_choice(self, task, data, choices, purpose):
+        """Reuse only a validated ID for the same versioned abstract facts and choices."""
+        if not self.key:
+            return None, False
+        signature = json.dumps({'version':1,'purpose':purpose,'task':task,
+                                'data':data,'choices':choices},sort_keys=True)
+        cache_key = hashlib.sha256(signature.encode()).hexdigest()
+        cached = self.selection_cache.get(cache_key)
+        if cached in choices:
+            self.selection_cache.move_to_end(cache_key)
+            self.cache_hits += 1
+            return cached, True
+        # Concurrent balls with the same outcome must not duplicate an in-flight
+        # request. The later ball can keep its factual local line meanwhile.
+        if cache_key in self.inflight_choices:
+            self._skip(purpose,'template_inflight')
+            return None, False
+        self.inflight_choices.add(cache_key)
+        try:
+            selected = await self.choose(task,data,choices,purpose=purpose)
+            if selected not in choices:
+                return None, False
+            if self.store:
+                self.store.save_ai_choice(self.scope,cache_key,selected,time.time())
+            self.selection_cache[cache_key] = selected
+            self.selection_cache.move_to_end(cache_key)
+            if len(self.selection_cache) > 256:
+                self.selection_cache.popitem(last=False)
+            return selected, False
+        finally:
+            self.inflight_choices.discard(cache_key)
+
     async def commentary(self, ball):
         options = self.commentary_options(ball)
-        choices = {str(n): line for n,line in enumerate(options)}
-        data = {k:ball[k] for k in ('batsman','outcome','runs','batRuns','legal','wicket')}
-        # Only identical facts AND identical candidate lines may reuse a valid
-        # model selection. Never cache a failed response or an invented score.
-        cache_key = json.dumps({'data':data,'choices':choices},sort_keys=True)
-        cached = self.commentary_cache.get(cache_key)
-        if cached in choices:
-            self.commentary_cache.move_to_end(cache_key)
-            self.cache_hits += 1
-            return choices[cached], 'llm cached'
-        selected = await self.choose('Select the most engaging accurate cricket commentary line for the provided delivery.', data, choices, purpose='commentary')
+        # The nine simulator outcome shapes are finite. Choose wording using
+        # the delivery's abstract facts, then insert THIS ball's batter locally.
+        # No stale player names, scores or free-form model text are reused.
+        templates = self.commentary_options(ball,name='BATTER')
+        choices = {str(n): line for n,line in enumerate(templates)}
+        data = {k:ball[k] for k in ('outcome','runs','batRuns','legal','wicket')}
+        selected, cached = await self._template_choice(
+            'Select the most engaging accurate cricket commentary template for these delivery facts. BATTER represents the actual batter.',
+            data,choices,'commentary')
         if selected in choices:
-            self.commentary_cache[cache_key] = selected
-            self.commentary_cache.move_to_end(cache_key)
-            if len(self.commentary_cache) > 256:
-                self.commentary_cache.popitem(last=False)
-            return choices[selected], 'llm'
+            return options[int(selected)], 'llm cached' if cached else 'llm'
         return options[ball['seq'] % len(options)], 'local fallback'
 
     async def moderate(self, text):
@@ -308,5 +348,11 @@ class AI:
 
     async def highlights(self, innings):
         lines = self.summary(innings)
-        order = await self.choose('Choose the most useful ordering of three factual innings highlights.', {'highlights':lines}, {'012':'score then batter then run rate','102':'batter then score then rate','021':'score then rate then batter'}, purpose='summary')
+        # Cache ordering, never old statistics. Three stable contexts cover
+        # every innings; all numbers and player names are regenerated locally.
+        context = 'wicket_heavy' if innings['wickets'] >= 4 else 'high_scoring' if innings['runRate'] >= 8 else 'standard'
+        choices = {'012':'score then batter then run rate','102':'batter then score then rate','021':'score then rate then batter'}
+        order, _ = await self._template_choice(
+            'Choose the most useful ordering of three factual innings highlights for this innings context.',
+            {'context':context},choices,'summary')
         return [lines[int(i)] for i in (order or '012')]

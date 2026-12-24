@@ -26,6 +26,10 @@ The candidate reported genuine real-provider status and Q&A output, followed by 
 
 The candidate reran the real smoke test after the quota fix. The moderation-specific diagnostic was `invalid_model_choice`, with six requests, five valid responses, one failure, zero skipped and zero cooldown. This indicates invalid output rather than the application quota. ChatGPT consulted [Groq Structured Outputs](https://console.groq.com/docs/structured-outputs), then implemented strict JSON-schema choices for the supported GPT-OSS models on Groq, with local shape/membership/completion validation and legacy interoperability. The actual invalid response body was intentionally not logged; its exact contents are unknown. Updated unit tests and a local mock-provider smoke test exercise the schema path. The real Groq retest remains the candidate's responsibility.
 
+## Day 3 — 24 December 2026: persistent AI optimisation
+
+The candidate's Groq dashboard confirmed 10 requests/minute, 100/day, 8K tokens/minute and 200K/day for GPT-OSS 20B. ChatGPT redesigned the commentary cache around the nine finite abstract delivery outcomes and three summary contexts, rendering current player names and statistics in code. The validated template IDs, rolling request reservations and cooldown deadlines now survive process restarts in SQLite. The default caps are 5/minute and 80/day. Automated tests verify persistence, accurate fresh facts, concurrency deduplication, strict output and quota enforcement. The benchmark and strict smoke use mocked responses; this does not imply an unlimited real provider or a verified public deployment. See DAY3_TEST_RESULTS.md. The candidate should record their actual Windows tests, real-provider smoke and hosted URL once verified.
+
 ## Runtime
 
 The app optionally sends delivery facts, computed match answers, chat text and computed highlights to the configured LLM provider for the constrained tasks described in ARCHITECTURE.md. It never sends user credentials or bearer tokens to the model. The model is not the source of truth for cricket statistics, which are determined by the scoring engine.

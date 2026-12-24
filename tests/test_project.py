@@ -122,6 +122,13 @@ def model_response(request, choice, **extra):
     return httpx.Response(200,json={'choices':[{'message':{'content':content},**extra}]})
 
 class AIValidationTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        # Independent mock fixtures need enough capacity to exercise every
+        # validation branch; quota-specific tests override these explicitly.
+        self.env=patch.dict(os.environ,{'LLM_API_KEY':'','LLM_BASE_URL':'https://api.groq.com/openai/v1','LLM_MODEL':'openai/gpt-oss-20b','LLM_MAX_REQUESTS_PER_MINUTE':'20','LLM_MAX_REQUESTS_PER_DAY':'1000'})
+        self.env.start()
+        self.addCleanup(self.env.stop)
+
     async def test_mock_provider_selection_and_moderation(self):
         ai=AI(); ai.key='test-only'; responses=iter(['1','top_scorer','BLOCK','ALLOW','999'])
         await ai.client.aclose()
@@ -304,6 +311,139 @@ class AIValidationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await ai.commentary(ball))[1],'llm cached')
             self.assertEqual(ai.status()['requests'],2)
         finally:await ai.client.aclose()
+
+    async def test_template_cache_reuses_outcomes_without_stale_names(self):
+        ai=AI(); ai.key='test-only'
+        await ai.client.aclose()
+        calls=[]
+        def handler(request):
+            calls.append(json.loads(request.content))
+            return model_response(request,'1')
+        ai.client=httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        try:
+            for outcome in ['0','1','2','3','4','6','W','WD','NB']:
+                _,ball=next_delivery(initial_state(),outcome)
+                first,source=await ai.commentary(ball)
+                self.assertEqual(source,'llm')
+                second,source=await ai.commentary({**ball,'batsman':'Shubman Gill','seq':ball['seq']+1})
+                self.assertEqual(source,'llm cached')
+                if outcome not in ('WD','NB'):
+                    self.assertIn('Shubman Gill',second)
+                    self.assertNotIn('Rohit Sharma',second)
+            self.assertEqual(len(calls),9)
+            self.assertEqual(ai.status()['cacheEntries'],9)
+            self.assertEqual(ai.status()['cacheHits'],9)
+            for request in calls:
+                self.assertNotIn('Rohit Sharma',json.dumps(request))
+        finally:await ai.client.aclose()
+
+    async def test_summary_template_reuses_order_but_recalculates_stats(self):
+        ai=AI(); ai.key='test-only'
+        await ai.client.aclose()
+        calls=[]
+        def handler(request):
+            calls.append(request)
+            return model_response(request,'102')
+        ai.client=httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        try:
+            a,_=next_delivery(initial_state(),'4')
+            b,_=next_delivery(a,'6')
+            one=await ai.highlights(public_state(a)['score'])
+            two=await ai.highlights(public_state(b)['score'])
+            self.assertEqual(len(calls),1)
+            self.assertIn('4 runs',one[0])
+            self.assertIn('10 runs',two[0])
+            self.assertEqual(ai.status()['cacheHits'],1)
+        finally:await ai.client.aclose()
+
+    async def test_budget_and_cached_templates_survive_database_reopen(self):
+        with tempfile.TemporaryDirectory() as d:
+            path=d+'/durable.sqlite3'
+            store=Store(path)
+            ai=AI(store); ai.key='test-only'; ai.max_minute=3; ai.max_day=3
+            await ai.client.aclose()
+            calls=[]
+            def handler(request):
+                calls.append(request)
+                return model_response(request,'1')
+            ai.client=httpx.AsyncClient(transport=httpx.MockTransport(handler))
+            _,ball=next_delivery(initial_state(),'4')
+            try:
+                _,source=await ai.commentary(ball)
+                self.assertEqual(source,'llm')
+                self.assertEqual(await ai.choose('Choose',{}, {'1':'valid'}),'1')
+                self.assertEqual(ai.status()['requestsInLast24Hours'],2)
+            finally:
+                await ai.client.aclose(); store.conn.close()
+            store=Store(path); ai=AI(store); ai.key='test-only'; ai.max_minute=3; ai.max_day=3
+            await ai.client.aclose()
+            ai.client=httpx.AsyncClient(transport=httpx.MockTransport(handler))
+            try:
+                self.assertEqual(ai.status()['requestsInLast24Hours'],2)
+                self.assertTrue(ai.status()['budgetPersistent'])
+                self.assertEqual(ai.status()['requests'],0)
+                line,source=await ai.commentary({**ball,'batsman':'Shubman Gill'})
+                self.assertEqual(source,'llm cached')
+                self.assertIn('Shubman Gill',line)
+                self.assertEqual(await ai.choose('Choose',{}, {'1':'valid'}),'1')
+                self.assertIsNone(await ai.choose('Choose',{}, {'1':'valid'}))
+                self.assertEqual(len(calls),3)
+                self.assertEqual(ai.status()['lastByPurpose']['interactive'],'daily_cap')
+            finally:
+                await ai.client.aclose(); store.conn.close()
+
+    async def test_provider_cooldown_survives_restart(self):
+        with tempfile.TemporaryDirectory() as d:
+            path=d+'/cooldown.sqlite3'; store=Store(path)
+            ai=AI(store); ai.key='test-only'
+            await ai.client.aclose()
+            calls=[]
+            def handler(request):
+                calls.append(request)
+                return httpx.Response(429,headers={'Retry-After':'120'})
+            ai.client=httpx.AsyncClient(transport=httpx.MockTransport(handler))
+            try:
+                self.assertIsNone(await ai.moderate('Great batting!'))
+                self.assertGreater(ai.status()['cooldownSeconds'],0)
+            finally:
+                await ai.client.aclose(); store.conn.close()
+            store=Store(path); ai=AI(store); ai.key='test-only'
+            await ai.client.aclose()
+            ai.client=httpx.AsyncClient(transport=httpx.MockTransport(handler))
+            try:
+                self.assertGreater(ai.status()['cooldownSeconds'],0)
+                self.assertIsNone(await ai.moderate('Great batting!'))
+                self.assertEqual(ai.status()['lastByPurpose']['moderation'],'provider_cooldown')
+                self.assertEqual(ai.status()['requestsInLast24Hours'],1)
+                self.assertEqual(len(calls),1)
+            finally:
+                await ai.client.aclose(); store.conn.close()
+
+    async def test_concurrent_identical_template_uses_one_request(self):
+        ai=AI(); ai.key='test-only'
+        await ai.client.aclose()
+        gate=asyncio.Event()
+        entered=asyncio.Event()
+        calls=[]
+        async def handler(request):
+            calls.append(request)
+            entered.set()
+            await gate.wait()
+            return model_response(request,'0')
+        ai.client=httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        _,ball=next_delivery(initial_state(),'6')
+        task=asyncio.create_task(ai.commentary(ball))
+        try:
+            await asyncio.wait_for(entered.wait(),1)
+            self.assertEqual((await ai.commentary(ball))[1],'local fallback')
+            gate.set()
+            self.assertEqual((await task)[1],'llm')
+            self.assertEqual((await ai.commentary(ball))[1],'llm cached')
+            self.assertEqual(len(calls),1)
+        finally:
+            gate.set()
+            await asyncio.gather(task,return_exceptions=True)
+            await ai.client.aclose()
 
     async def test_model_latency_does_not_block_ball_commit_or_fanout(self):
         runtime=Runtime(Store(':memory:')); runtime.ai.key='test-only'

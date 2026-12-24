@@ -18,6 +18,23 @@ def main(base: str, require_llm: bool):
             response.raise_for_status()
             return response.json()
 
+        if require_llm:
+            status = get("/api/status")
+            provider = status["aiProvider"]
+            assert status["aiMode"] == "llm", "No configured real LLM"
+            assert provider["cooldownSeconds"] == 0, (
+                f"Provider cooldown active ({provider['cooldownSeconds']} seconds). "
+                "Wait for provider recovery; do not restart to reset the budget."
+            )
+            # Q&A and clean chat each require a fresh model decision. Avoid
+            # spending either request when the local quota is already exhausted.
+            assert provider["maxRequestsPerMinute"] - provider["requestsInLastMinute"] >= 2, (
+                "Fewer than two local requests remain in the rolling minute; wait for recovery."
+            )
+            assert provider["maxRequestsPerDay"] - provider["requestsInLast24Hours"] >= 2, (
+                "Fewer than two local requests remain in the rolling day; wait for recovery."
+            )
+
         assert get("/api/health") == {"status": "ok"}
         checks.append("health")
         assert client.get("/").status_code == 200

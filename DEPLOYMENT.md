@@ -23,9 +23,9 @@ Use a host with HTTPS/WSS, long-running Python processes, an always-on plan, and
 
 ### Option A: Render blueprint (provided)
 
-1. Sign in to your Render account and create a new Blueprint from the GitHub repository. Review the supplied `render.yaml` and selected plan/disk size before approval. A persistent disk and always-on plan may be charged.
-2. Set the environment variables listed below (the blueprint prompts for secret values). Do not commit real values.
-3. Deploy. The service uses the platform-provided `PORT` and `/api/health` health check. SQLite persists in `/opt/render/project/data/krikbuzz.sqlite3`.
+1. Sign in to [Render](https://dashboard.render.com/) and select **New > Blueprint**, connect your existing GitHub repository and choose the main branch. Review the supplied `render.yaml` and total price before approval: it selects Starter compute and a 5 GB persistent disk. Free web services sleep when idle and cannot attach a persistent disk, so they do not satisfy this always-live SQLite demo. Use an always-on paid plan or an already available always-on server; do not approve charges without checking cost. See [Render free limits](https://render.com/docs/free) and [disk documentation](https://render.com/docs/disks).
+2. Set the environment variables listed below (the blueprint prompts for secret values), using the existing Groq URL and model, your key and a unique admin password. Do not commit real values. Keep the request caps 5/80 unless verified account limits justify a change.
+3. Stop the local simulator before deploying so it does not compete for the same Groq quota. Deploy. The service uses the platform-provided `PORT` and `/api/health` health check. SQLite persists in `/opt/render/project/data/krikbuzz.sqlite3`.
 4. Open the HTTPS URL provided by your host. Verify the home page and the required health route. If the service does not start, check the deployment logs, Python dependency installation, admin password and disk path.
 
 ### Option B: Docker on your VPS / another container host
@@ -50,10 +50,10 @@ Configure public HTTPS with your reverse proxy and a valid certificate. Forward 
 | `LLM_BASE_URL` | Your chosen OpenAI-compatible provider endpoint |
 | `LLM_MODEL` | A currently available chat model, e.g. `openai/gpt-oss-20b` on Groq |
 | `LLM_API_KEY` | Set via host secret management, never in Git |
-| `LLM_MAX_REQUESTS_PER_MINUTE` | Default 20; set to an account-appropriate cap |
-| `LLM_MAX_REQUESTS_PER_DAY` | Default 1000 rolling 24h requests per process; not a durable account billing limit |
+| `LLM_MAX_REQUESTS_PER_MINUTE` | Default 5; set to an account-appropriate cap |
+| `LLM_MAX_REQUESTS_PER_DAY` | Default 80 rolling 24h requests, persisted on the same SQLite disk; not an account-wide token or billing limit |
 
-A genuine LLM provider is necessary for M6 and model moderation. Configure provider-side spending and rate limits; the app also uses a bounded exact-input cache and rolling process-local request caps. Confirm quotas for always-on operation. The local caps restart with the server; they do not replace provider account controls. Never share the admin password as public demo credentials. Fans can sign up themselves.
+A genuine LLM provider is necessary for M6 and model moderation. Configure provider-side spending and rate limits; the app uses a persistent bounded template selection cache plus a durable rolling request ledger and cooldown. Confirm quotas for always-on operation. Do not run the local simulator and the hosted simulator simultaneously against the same limited provider account. Local and hosted databases have separate ledgers; upstream account limits still apply. The free account is not unlimited for fresh questions/chat, and a live deployment needs actual provider verification. Never share the admin password as public demo credentials. Fans can sign up themselves.
 
 ## 3. Production acceptance checklist
 
