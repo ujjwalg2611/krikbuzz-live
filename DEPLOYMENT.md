@@ -79,3 +79,16 @@ The submission portal confirms **Sunday 27 December 2026, 11:59 PM IST**. The li
 - Keep the actual deployment up through 31 January 2027.
 
 Submit actual repository URL, actual deployed URL, and the three-line description in SUBMISSION.md (limit 600 characters). Mandatory features score only when they work on the live link. The project and AI walkthrough each contribute 50% of the final score. Confirm the declaration only after your personal review and understanding.
+
+## Production deployment
+
+The application is deployed on Azure using Ubuntu,
+systemd, Uvicorn with a single worker, Caddy HTTPS
+reverse proxy and persistent SQLite storage.
+
+Live URL:
+https://krikbuzz-live-ujjwal.indiasouthcentral.cloudapp.azure.com
+
+Azure for Students credits cover eligible infrastructure
+consumption. Groq free-tier usage is controlled through
+persistent caching and request limits.
