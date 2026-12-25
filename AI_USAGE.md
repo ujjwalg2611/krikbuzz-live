@@ -49,3 +49,44 @@ Do not backdate commits, manufacture verification, or claim that you wrote the i
 ## Day 4 — 25 December 2026: quality review
 
 ChatGPT inspected the existing FastAPI and browser client, implemented bounded request guards and replay rendering improvements, added mobile navigation and keyboard accessibility, and wrote regression checks. The assistant observed 34 passing Python tests, Node checks, 150 local WebSocket deliveries and the existing mock AI benchmark. The browser executable was unavailable, so real viewport, keyboard, PWA and live Azure retesting must be performed by the candidate; see DAY4_QA.md. No actual provider calls or production changes were made by the assistant.
+
+## Day 5 — Final documentation and submission preparation
+
+### AI tools used
+- ChatGPT: Development assistance, code review, debugging,
+  automated testing, documentation and deployment guidance.
+- Groq Cloud: Runtime LLM inference.
+- Model: openai/gpt-oss-20b.
+
+### Final improvements
+- Prepared final submission documentation.
+- Added a read-only deployment verification script.
+- Reviewed project architecture and API contracts.
+- Consolidated automated testing evidence.
+- Prepared the technical demonstration and interview guide.
+
+### AI optimisation
+- Persistent commentary-template caching.
+- Strict structured output validation.
+- Grounded cricket question answering.
+- AI-assisted fan chat moderation.
+- Persistent request-budget management.
+- Local request caps of 5 requests per minute and 80 per day.
+- Graceful fallback during provider unavailability.
+
+### Verification
+Assistant-side testing confirmed 34 passing Python tests,
+JavaScript syntax validation and a 5,000-event replay test.
+
+The mocked AI cache benchmark demonstrated 1,033 cache
+hits with no additional provider calls after warm-up.
+
+The candidate configured the Groq integration, tested the
+real provider locally and deployed the application on Azure.
+
+### Transparency
+ChatGPT substantially assisted with implementation,
+optimisation, debugging, testing and documentation.
+The runtime LLM operates within validated constraints.
+All cricket statistics are calculated by the application,
+rather than generated freely by the language model.

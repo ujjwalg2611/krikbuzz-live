@@ -171,3 +171,44 @@ For a step-by-step deployment use `DEPLOYMENT.md`. For the assessment walkthroug
 ## Day 4 quality and production checks
 
 See [DAY4_QA.md](DAY4_QA.md) for the mobile/keyboard/reconnect improvements, public request guards, 34-test suite, client regression checks, local 50-client measurement and candidate acceptance checklist. The candidate reported successful Day 3 Azure HTTPS deployment at https://krikbuzz-live-ujjwal.indiasouthcentral.cloudapp.azure.com; the Day 4 public retest is still required.
+
+## Final Deployment
+
+- Live Application:
+  https://krikbuzz-live-ujjwal.indiasouthcentral.cloudapp.azure.com
+
+- GitHub Repository:
+  https://github.com/ujjwalg2611/krikbuzz-live
+
+- Hosting: Microsoft Azure for Students
+- Backend: FastAPI and Python
+- Database: SQLite
+- Real-time Communication: WebSockets
+- Reverse Proxy and HTTPS: Caddy
+- Process Management: systemd
+- AI Provider: Groq
+- AI Model: openai/gpt-oss-20b
+
+## Final Verification Summary
+
+| Test | Observed local result |
+|---|---|
+| Python unit and integration tests | 34/34 Passed |
+| JavaScript syntax validation | Passed |
+| 5,000-event replay regression | Passed |
+| 50-client local WebSocket testing | Passed |
+| Persistent AI cache benchmark | Passed |
+| Real local LLM smoke testing | Passed |
+| AI quota management | Implemented and tested |
+
+Public deployment verification results are documented
+in FINAL_SUBMISSION.md.
+
+## Submission Documentation
+
+- [Architecture](ARCHITECTURE.md)
+- [AI Usage and Transparency](AI_USAGE.md)
+- [Deployment Guide](DEPLOYMENT.md)
+- [Quality Assurance](DAY4_QA.md)
+- [Final Submission](FINAL_SUBMISSION.md)
+- [Technical Walkthrough](FINAL_WALKTHROUGH.md)
