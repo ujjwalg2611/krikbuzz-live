@@ -45,3 +45,7 @@ Record the actual date, exact file/change, any AI assistance, how you personally
 | | | | |
 
 Do not backdate commits, manufacture verification, or claim that you wrote the implementation without AI help. Review the actual code and explain its design and limitations during the interview.
+
+## Day 4 — 25 December 2026: quality review
+
+ChatGPT inspected the existing FastAPI and browser client, implemented bounded request guards and replay rendering improvements, added mobile navigation and keyboard accessibility, and wrote regression checks. The assistant observed 34 passing Python tests, Node checks, 150 local WebSocket deliveries and the existing mock AI benchmark. The browser executable was unavailable, so real viewport, keyboard, PWA and live Azure retesting must be performed by the candidate; see DAY4_QA.md. No actual provider calls or production changes were made by the assistant.

@@ -146,7 +146,7 @@ See `TEST_RESULTS.md` and `DAY3_TEST_RESULTS.md` for actual observed test result
 | M3 Realtime delivery, missed-ball replay | Implemented; real local 50-client test passed |
 | M4 Over predictions and leaderboard | Implemented; tests passed |
 | M5 Fan chat | Implemented; local moderation and rate-limit tests passed. A configured LLM is needed for real model moderation. |
-| M6 AI commentary and Q&A | Integrated with validated output, persistent template cache and safe fallback; candidate observed real Q&A and a valid structured response; full real-provider smoke test remains pending |
+| M6 AI commentary and Q&A | Integrated with validated output, persistent template cache and safe fallback; candidate showed a passing local strict Groq smoke test on Day 3; updated public retest remains pending |
 | M7 Product quality | Responsive UI and accessibility basics implemented; browser visual QA outstanding |
 | G1 Two-instance Redis scaling | Not implemented; scale-up design in ARCHITECTURE.md |
 | G2 Innings summaries | Implemented; optional LLM enrichment requires provider |
@@ -162,8 +162,12 @@ Development used ChatGPT with substantial assistance for architecture, code, tes
 - A single always-on process is intentional for Build level. Use **exactly one worker/replica** with SQLite. The optional Redis 2-instance fan-out is not implemented or claimed. See the walkthrough for a concrete production scale-up design.
 - This is a simplified short-format simulator. No-ball free hits, detailed dismissal types, complex extras and real-world scoring laws outside the simulated outcomes are not modeled. Legal-ball counts, runs, extras, wickets, score and run rate for modeled deliveries are tested.
 - Browser notification support is a local wicket alert while the page is open, not server push. PWA shell and saved scorecard are implemented; voice recognition availability depends on the browser. Visual browser QA could not be run in the build environment because Chromium was unavailable.
-- The assistant tested mocked provider responses; the candidate observed genuine Groq responses and repeated HTTP 429 on Day 2. Complete live-provider smoke testing is still required. The free account cannot provide unlimited interactive AI; when exhausted, cached commentary remains available, supported questions fall back, and configured moderation returns 503 rather than exposing unmoderated messages.
+- The assistant tested mocked provider responses; the candidate observed genuine Groq responses and repeated HTTP 429 on Day 2, then showed a successful local strict Groq smoke test on Day 3. A fresh public strict smoke test after Day 4 is still required. The free account cannot provide unlimited interactive AI; when exhausted, cached commentary remains available, supported questions fall back, and configured moderation returns 503 rather than exposing unmoderated messages.
 - Persistent storage and replay are unbounded by design to satisfy “every missed ball”. Monitor disk usage and reserve sufficient space. Compression reduces the event log; backups and retention for production belong to an ops plan. Large historical replay requests may still be large.
-- The candidate has pushed the project to their existing competition GitHub repository. Hosting and public HTTPS verification remain pending. Do not submit a localhost URL.
+- The candidate has pushed the project to their existing competition GitHub repository and reported that the Azure HTTPS site works. Retest the updated revision publicly before submission; do not submit a localhost URL.
 
 For a step-by-step deployment use `DEPLOYMENT.md`. For the assessment walkthrough, read `WALKTHROUGH.md`. Review and personally verify your code and explain accurately where AI assisted.
+
+## Day 4 quality and production checks
+
+See [DAY4_QA.md](DAY4_QA.md) for the mobile/keyboard/reconnect improvements, public request guards, 34-test suite, client regression checks, local 50-client measurement and candidate acceptance checklist. The candidate reported successful Day 3 Azure HTTPS deployment at https://krikbuzz-live-ujjwal.indiasouthcentral.cloudapp.azure.com; the Day 4 public retest is still required.

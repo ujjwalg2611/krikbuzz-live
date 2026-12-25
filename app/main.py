@@ -11,7 +11,7 @@ import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
-from fastapi import FastAPI, Header, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Header, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -19,6 +19,7 @@ from .ai import AI
 from .auth import authenticate, check_password, hash_password, seed_admin, session, public_user
 from .engine import next_delivery, public_state, prediction_target, points
 from .store import Store, pack_ball
+from .limits import SlidingWindow
 
 log = logging.getLogger('krikbuzz')
 ROOT = Path(__file__).resolve().parents[1]
@@ -40,6 +41,10 @@ class Hub:
 class Runtime:
     def __init__(self,store):
         self.db=store; self.hub=Hub(); self.ai=AI(store); self.tasks=set()
+        self.ask_limit=SlidingWindow(6)
+        self.login_limit=SlidingWindow(60)
+        self.login_account_limit=SlidingWindow(10)
+        self.signup_limit=SlidingWindow(60)
     def background(self,coro):
         task=asyncio.create_task(coro); self.tasks.add(task)
         def done(t):
@@ -118,12 +123,24 @@ def create_app(db_path=None,auto_sim=True):
     def match(id):
         if id!='demo': raise HTTPException(404,'Match not found')
     def user(auth,role=None): return authenticate(rt().db,auth,role)
+    def client_ip(request):
+        return request.client.host if request.client else 'unknown'
+    @app.middleware('http')
+    async def response_headers(request:Request, call_next):
+        response=await call_next(request)
+        response.headers['X-Content-Type-Options']='nosniff'
+        response.headers['X-Frame-Options']='DENY'
+        response.headers['Referrer-Policy']='no-referrer'
+        if request.url.path.startswith('/api/'):
+            response.headers['Cache-Control']='no-store'
+        return response
     @app.get('/api/health')
     async def health(): return {'status':'ok'}
     @app.get('/api/status')
     async def status(): return {'aiMode':rt().ai.mode,'connectedFans':len(rt().hub.clients),'aiProvider':rt().ai.status()}
     @app.post('/api/auth/signup',status_code=201)
-    async def signup(body:Signup):
+    async def signup(body:Signup,request:Request):
+        rt().signup_limit.check(client_ip(request))
         email=body.email.strip().lower(); name=body.name.strip()
         if not re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+',email) or not name: raise HTTPException(422,'Valid email and name required')
         hashed=await asyncio.to_thread(hash_password,body.password)
@@ -132,7 +149,10 @@ def create_app(db_path=None,auto_sim=True):
         except sqlite3.IntegrityError: raise HTTPException(409,'Email already registered')
         return session(rt().db,new)
     @app.post('/api/auth/login')
-    async def login(body:Login):
+    async def login(body:Login,request:Request):
+        ip=client_ip(request)
+        rt().login_limit.check(ip)
+        rt().login_account_limit.check((ip,body.email.strip().lower()))
         row=rt().db.conn.execute('SELECT * FROM users WHERE email=?',(body.email.strip().lower(),)).fetchone()
         if not row or not await asyncio.to_thread(check_password,body.password,row['password']): raise HTTPException(401,'Invalid email or password')
         return session(rt().db,row)
@@ -210,8 +230,8 @@ def create_app(db_path=None,auto_sim=True):
         data={'id':cursor.lastrowid,'text':msg,'created':now,'name':u['name'],'userId':u['id']}
         rt().hub.emit({'type':'chat','message':data}); return {'message':data}
     @app.post('/api/matches/{id}/ask')
-    async def ask(id,body:Ask):
-        match(id); state=rt().db.get_state(); answer,source=await rt().ai.ask(body.question,state)
+    async def ask(id,body:Ask,request:Request):
+        match(id); rt().ask_limit.check(client_ip(request)); state=rt().db.get_state(); answer,source=await rt().ai.ask(body.question,state)
         return {'answer':answer,'source':source,'asOfSeq':state['seq']}
     @app.get('/api/matches/{id}/summaries')
     async def summaries(id): match(id); return {'summaries':rt().db.summaries()}
